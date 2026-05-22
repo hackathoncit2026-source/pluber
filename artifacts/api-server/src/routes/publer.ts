@@ -18,7 +18,10 @@ const publerAPI = axios.create({
   },
 });
 
-const openai = new OpenAI({ apiKey: OPENAI_API_KEY });
+const openai = new OpenAI({
+  apiKey: process.env.AI_INTEGRATIONS_OPENAI_API_KEY || OPENAI_API_KEY,
+  baseURL: process.env.AI_INTEGRATIONS_OPENAI_BASE_URL || undefined,
+});
 
 const tools: OpenAI.Chat.ChatCompletionTool[] = [
   {
