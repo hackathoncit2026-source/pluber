@@ -18,3 +18,22 @@ expertMode = true
 [postMerge]
 path = "scripts/post-merge.sh"
 timeoutMs = 20000
+
+[[ports]]
+localPort = 8080
+externalPort = 8080
+
+[[ports]]
+localPort = 8081
+externalPort = 80
+
+[[ports]]
+localPort = 23825
+externalPort = 3000
+
+[userenv]
+
+[userenv.shared]
+OPENAI_API_KEY = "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"
+PUBLER_API_KEY = "96cb9cc3d5eca8adee674a8698c3d21bc6d6ab4e89f96a17"
+PUBLER_WORKSPACE_ID = "6a1080526b54e05b55bda565"

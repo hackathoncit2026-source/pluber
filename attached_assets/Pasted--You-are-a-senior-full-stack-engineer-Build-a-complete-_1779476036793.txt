@@ -1,0 +1,895 @@
+```
+You are a senior full-stack engineer. Build a complete working web application 
+exactly as described below. Write every file in full. No placeholders. No 
+truncation. No "add logic here" comments. Real, working code only.
+
+════════════════════════════════════════════════════════════════
+PART 1 — PROJECT OVERVIEW
+════════════════════════════════════════════════════════════════
+
+Build a conversational AI web app called "Publer AI Assistant".
+Users chat in natural language to manage their Publer social media accounts.
+The AI uses OpenAI GPT-4o with function calling to detect intent and execute
+real Publer REST API calls, then responds conversationally with the results.
+
+════════════════════════════════════════════════════════════════
+PART 2 — CREDENTIALS & ENVIRONMENT
+════════════════════════════════════════════════════════════════
+
+Create a .env file with exactly these values:
+
+OPENAI_API_KEY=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
+PUBLER_API_KEY=96cb9cc3d5eca8adee674a8698c3d21bc6d6ab4e89f96a17
+PUBLER_WORKSPACE_ID=6a1080526b54e05b55bda565
+PORT=3000
+
+Load with dotenv at the top of server.js before anything else.
+
+════════════════════════════════════════════════════════════════
+PART 3 — PUBLER API SPECIFICATION
+════════════════════════════════════════════════════════════════
+
+Base URL: https://app.publer.com/api/v1
+
+Every single Publer request MUST include these three headers:
+  Authorization: Bearer-API 96cb9cc3d5eca8adee674a8698c3d21bc6d6ab4e89f96a17
+  Publer-Workspace-Id: 6a1080526b54e05b55bda565
+  Content-Type: application/json
+
+Create one axios instance at the top of server.js:
+
+  const publerAPI = axios.create({
+    baseURL: 'https://app.publer.com/api/v1',
+    headers: {
+      'Authorization': 'Bearer-API 96cb9cc3d5eca8adee674a8698c3d21bc6d6ab4e89f96a17',
+      'Publer-Workspace-Id': '6a1080526b54e05b55bda565',
+      'Content-Type': 'application/json'
+    }
+  });
+
+Use publerAPI for every Publer call. Never use plain axios for Publer.
+
+ENDPOINTS:
+
+1. GET /me
+   Returns: { id, name, email, plan, avatar }
+   Use for: "who am I", "my account", "user info"
+
+2. GET /workspaces
+   Returns: array of { id, name, role, accounts_count }
+   Use for: workspace listing
+
+3. GET /accounts
+   Returns: array of {
+     id, name, type, username, avatar,
+     followers_count, following_count
+   }
+   "type" is the platform: facebook, instagram, twitter, linkedin, etc.
+   Use for: listing accounts, getting account IDs before posting
+
+4. POST /posts
+   Request body — send exactly this structure:
+   {
+     "post": {
+       "text": "<post content string>",
+       "account_ids": ["<id1>", "<id2>"],
+       "scheduled_at": "<ISO8601 UTC string or omit key entirely>",
+       "media_ids": []
+     }
+   }
+   Returns: { id, text, status, scheduled_at, account_ids }
+   If scheduled_at is not provided by user, do NOT include the key at all
+   (this triggers immediate publishing).
+
+5. GET /posts
+   Query params:
+     status = "scheduled" | "published" | "draft"
+     limit  = number (default 10)
+   Example: GET /posts?status=scheduled&limit=10
+   Returns: array of {
+     id, text, status, scheduled_at, account_ids,
+     created_at, media
+   }
+
+6. GET /posts/:id/insights
+   Returns: {
+     reach, impressions, likes, comments, shares,
+     clicks, saves, video_views
+   }
+   Use for: analytics on a specific post
+
+════════════════════════════════════════════════════════════════
+PART 4 — OPENAI FUNCTION DEFINITIONS
+════════════════════════════════════════════════════════════════
+
+Define these as the "tools" array passed to every OpenAI API call.
+Use type: "function" for each.
+
+──────────────────────────────────────────
+FUNCTION 1: get_user_info
+──────────────────────────────────────────
+{
+  type: "function",
+  function: {
+    name: "get_user_info",
+    description: "Get the current Publer user's profile information including name, email, plan type, and their workspace details. Use when the user asks who they are, their account info, or workspace info.",
+    parameters: {
+      type: "object",
+      properties: {},
+      required: []
+    }
+  }
+}
+Implementation: call GET /me and GET /workspaces in parallel with Promise.all,
+return merged object { user: meResult, workspaces: workspacesResult }
+
+──────────────────────────────────────────
+FUNCTION 2: get_social_accounts
+──────────────────────────────────────────
+{
+  type: "function",
+  function: {
+    name: "get_social_accounts",
+    description: "Get all social media accounts connected to this Publer workspace. Returns each account's ID, name, platform type, username, and follower count. Always call this before schedule_post to get valid account IDs.",
+    parameters: {
+      type: "object",
+      properties: {},
+      required: []
+    }
+  }
+}
+Implementation: call GET /accounts, return the full array
+
+──────────────────────────────────────────
+FUNCTION 3: schedule_post
+──────────────────────────────────────────
+{
+  type: "function",
+  function: {
+    name: "schedule_post",
+    description: "Create and schedule (or immediately publish) a post to one or more social media accounts on Publer. If the user has not specified account IDs, first call get_social_accounts. Convert relative times like 'tomorrow at 9 AM' to ISO8601 UTC. If no time given, publish immediately by omitting scheduled_at.",
+    parameters: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: "The full text content of the post"
+        },
+        account_ids: {
+          type: "array",
+          items: { type: "string" },
+          description: "Array of Publer account IDs to publish to. Get these from get_social_accounts."
+        },
+        scheduled_at: {
+          type: "string",
+          description: "Optional. ISO8601 UTC datetime string. Example: 2026-05-24T09:00:00Z. Omit entirely to publish immediately."
+        }
+      },
+      required: ["text", "account_ids"]
+    }
+  }
+}
+Implementation:
+  Build body:
+    const postBody = { post: { text, account_ids, media_ids: [] } }
+    if (scheduled_at) postBody.post.scheduled_at = scheduled_at
+  Call POST /posts with postBody
+  Return the response data
+
+──────────────────────────────────────────
+FUNCTION 4: list_posts
+──────────────────────────────────────────
+{
+  type: "function",
+  function: {
+    name: "list_posts",
+    description: "List posts from Publer filtered by their status. Use 'scheduled' to see upcoming queued posts, 'published' for already-posted content, 'draft' for saved drafts.",
+    parameters: {
+      type: "object",
+      properties: {
+        status: {
+          type: "string",
+          enum: ["scheduled", "published", "draft"],
+          description: "Filter by post status"
+        },
+        limit: {
+          type: "number",
+          description: "Max number of posts to return. Default 10, max 50."
+        }
+      },
+      required: []
+    }
+  }
+}
+Implementation:
+  Build params: {}
+  if (status) params.status = status
+  params.limit = limit || 10
+  Call GET /posts with params
+  Return response data
+
+──────────────────────────────────────────
+FUNCTION 5: get_post_insights
+──────────────────────────────────────────
+{
+  type: "function",
+  function: {
+    name: "get_post_insights",
+    description: "Get detailed performance analytics for a specific post including reach, impressions, likes, comments, shares, and clicks.",
+    parameters: {
+      type: "object",
+      properties: {
+        post_id: {
+          type: "string",
+          description: "The Publer post ID to get insights for"
+        }
+      },
+      required: ["post_id"]
+    }
+  }
+}
+Implementation: call GET /posts/{post_id}/insights, return response data
+
+════════════════════════════════════════════════════════════════
+PART 5 — SERVER.JS COMPLETE IMPLEMENTATION
+════════════════════════════════════════════════════════════════
+
+Use ES Modules (type: module in package.json).
+Imports at top:
+  import 'dotenv/config'
+  import express from 'express'
+  import axios from 'axios'
+  import OpenAI from 'openai'
+  import cors from 'cors'
+  import { fileURLToPath } from 'url'
+  import { dirname, join } from 'path'
+
+Setup:
+  const app = express()
+  app.use(cors())
+  app.use(express.json())
+  app.use(express.static(join(dirname(fileURLToPath(import.meta.url)), 'public')))
+
+OpenAI client:
+  const openai = new OpenAI({ apiKey: process.env.OPENAI_API_KEY })
+
+Publer axios instance: (as defined in Part 3)
+
+SYSTEM PROMPT (build this as a function that injects current time):
+
+  function getSystemPrompt() {
+    const now = new Date().toISOString()
+    return `You are a helpful and friendly AI assistant for Publer, a social media management platform. You help users schedule posts, view analytics, manage connected accounts, and understand performance.
+
+Current UTC time: ${now}
+
+Rules you must follow:
+- When users ask to take any action, always use the available tools. Never make up data.
+- When scheduling posts: if the user says "tomorrow at 9 AM", calculate the correct ISO8601 UTC datetime based on the current UTC time above.
+- If the user does not specify which account to post to, call get_social_accounts first, then use the first account or ask the user to choose.
+- Format all responses cleanly. Use line breaks to separate items in lists.
+- After completing an action, confirm exactly what was done (e.g., "Your post has been scheduled for May 24 at 9:00 AM UTC on your Instagram account.").
+- Be concise, warm, and professional.`
+  }
+
+TOOL EXECUTOR FUNCTION:
+  async function executeTool(name, args) {
+    console.log(`[TOOL CALL] ${name}`, JSON.stringify(args, null, 2))
+    try {
+      if (name === 'get_user_info') {
+        const [me, workspaces] = await Promise.all([
+          publerAPI.get('/me'),
+          publerAPI.get('/workspaces')
+        ])
+        console.log('[PUBLER API] GET /me + GET /workspaces')
+        return { user: me.data, workspaces: workspaces.data }
+      }
+      if (name === 'get_social_accounts') {
+        console.log('[PUBLER API] GET /accounts')
+        const res = await publerAPI.get('/accounts')
+        return res.data
+      }
+      if (name === 'schedule_post') {
+        console.log('[PUBLER API] POST /posts')
+        const body = { post: { text: args.text, account_ids: args.account_ids, media_ids: [] } }
+        if (args.scheduled_at) body.post.scheduled_at = args.scheduled_at
+        const res = await publerAPI.post('/posts', body)
+        return res.data
+      }
+      if (name === 'list_posts') {
+        const params = { limit: args.limit || 10 }
+        if (args.status) params.status = args.status
+        console.log('[PUBLER API] GET /posts', params)
+        const res = await publerAPI.get('/posts', { params })
+        return res.data
+      }
+      if (name === 'get_post_insights') {
+        console.log(`[PUBLER API] GET /posts/${args.post_id}/insights`)
+        const res = await publerAPI.get(`/posts/${args.post_id}/insights`)
+        return res.data
+      }
+      return { error: `Unknown tool: ${name}` }
+    } catch (err) {
+      const status = err.response?.status
+      const msg = err.response?.data?.message || err.message
+      console.error(`[TOOL ERROR] ${name} failed:`, status, msg)
+      if (status === 401) return { error: 'Publer authentication failed. Invalid API key.' }
+      if (status === 403) return { error: 'Access denied by Publer. Check workspace permissions.' }
+      if (status === 404) return { error: 'Resource not found on Publer.' }
+      if (status === 422) return { error: `Publer validation error: ${msg}` }
+      if (status === 429) return { error: 'Publer rate limit reached. Please wait 2 minutes.' }
+      if (status >= 500) return { error: 'Publer server error. Try again shortly.' }
+      return { error: msg || 'Unknown error calling Publer API.' }
+    }
+  }
+
+POST /api/chat ROUTE — FULL AGENTIC LOOP:
+
+  app.post('/api/chat', async (req, res) => {
+    try {
+      const { messages } = req.body
+      if (!messages || !Array.isArray(messages)) {
+        return res.status(400).json({ error: 'messages array required' })
+      }
+
+      const systemMessage = { role: 'system', content: getSystemPrompt() }
+      let loopMessages = [systemMessage, ...messages]
+
+      const tools = [/* all 5 tool definitions from Part 4 */]
+
+      let iterations = 0
+      const MAX_ITERATIONS = 10
+
+      while (iterations < MAX_ITERATIONS) {
+        iterations++
+        console.log(`[LOOP] Iteration ${iterations}`)
+
+        const response = await openai.chat.completions.create({
+          model: 'gpt-4o',
+          messages: loopMessages,
+          tools: tools,
+          tool_choice: 'auto',
+          max_tokens: 1024
+        })
+
+        const choice = response.choices[0]
+        const finishReason = choice.finish_reason
+        console.log(`[LOOP] finish_reason: ${finishReason}`)
+
+        if (finishReason === 'stop') {
+          return res.json({ reply: choice.message.content })
+        }
+
+        if (finishReason === 'tool_calls') {
+          const assistantMessage = choice.message
+          loopMessages.push(assistantMessage)
+
+          for (const toolCall of assistantMessage.tool_calls) {
+            const name = toolCall.function.name
+            const args = JSON.parse(toolCall.function.arguments)
+            const result = await executeTool(name, args)
+
+            loopMessages.push({
+              role: 'tool',
+              tool_call_id: toolCall.id,
+              content: JSON.stringify(result)
+            })
+          }
+          continue
+        }
+
+        return res.json({ reply: choice.message.content || 'Done.' })
+      }
+
+      return res.json({ reply: 'I completed the requested actions. Let me know if you need anything else.' })
+
+    } catch (err) {
+      console.error('[CHAT ERROR]', err.message)
+      res.status(500).json({ error: err.message })
+    }
+  })
+
+ADDITIONAL ROUTES:
+
+  app.get('/api/accounts', async (req, res) => {
+    try {
+      const result = await publerAPI.get('/accounts')
+      res.json(result.data)
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+
+  app.get('/api/me', async (req, res) => {
+    try {
+      const result = await publerAPI.get('/me')
+      res.json(result.data)
+    } catch (err) {
+      res.status(500).json({ error: err.message })
+    }
+  })
+
+  app.get('/api/health', (req, res) => {
+    res.json({ status: 'ok', timestamp: new Date().toISOString() })
+  })
+
+  app.listen(process.env.PORT || 3000, () => {
+    console.log(`Publer AI Assistant running on port ${process.env.PORT || 3000}`)
+  })
+
+════════════════════════════════════════════════════════════════
+PART 6 — PUBLIC/INDEX.HTML COMPLETE UI
+════════════════════════════════════════════════════════════════
+
+One single file. All CSS in <style>. All JS in <script>. No external JS 
+libraries. Font: Inter from Google Fonts CDN.
+
+──────────────────────────────────────────
+CSS VARIABLES & RESET
+──────────────────────────────────────────
+:root {
+  --bg-deep: #0a0612;
+  --bg-grad-1: #0f0c29;
+  --bg-grad-2: #302b63;
+  --bg-grad-3: #24243e;
+  --container-bg: rgba(255,255,255,0.035);
+  --border: rgba(167,139,250,0.15);
+  --border-bright: rgba(167,139,250,0.35);
+  --purple-1: #7c3aed;
+  --purple-2: #6d28d9;
+  --purple-3: #4f46e5;
+  --purple-light: #a78bfa;
+  --blue-light: #60a5fa;
+  --text-primary: #f1f5f9;
+  --text-secondary: #94a3b8;
+  --text-dim: rgba(255,255,255,0.35);
+  --user-bubble-grad: linear-gradient(135deg, #7c3aed, #4f46e5);
+  --assistant-bg: rgba(255,255,255,0.055);
+  --input-bg: rgba(255,255,255,0.06);
+  --scrollbar-thumb: #4c1d95;
+  --error: #f87171;
+}
+
+* { margin:0; padding:0; box-sizing:border-box; }
+html, body { height:100%; overflow:hidden; }
+body {
+  font-family: 'Inter', sans-serif;
+  background: linear-gradient(135deg, var(--bg-grad-1), var(--bg-grad-2), var(--bg-grad-3));
+  min-height: 100vh;
+  color: var(--text-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+──────────────────────────────────────────
+LAYOUT
+──────────────────────────────────────────
+.app-wrapper {
+  width: 100%;
+  max-width: 820px;
+  height: calc(100vh - 32px);
+  margin: 16px auto;
+  display: flex;
+  flex-direction: column;
+  background: var(--container-bg);
+  border: 1px solid var(--border);
+  border-radius: 20px;
+  backdrop-filter: blur(20px);
+  box-shadow: 0 25px 80px rgba(0,0,0,0.6), 0 0 0 1px rgba(255,255,255,0.04) inset;
+  overflow: hidden;
+}
+
+──────────────────────────────────────────
+HEADER
+──────────────────────────────────────────
+.header {
+  padding: 22px 28px 18px;
+  border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  background: rgba(0,0,0,0.15);
+}
+.header-title {
+  font-size: 22px;
+  font-weight: 700;
+  background: linear-gradient(90deg, var(--purple-light), var(--blue-light));
+  -webkit-background-clip: text;
+  -webkit-text-fill-color: transparent;
+  background-clip: text;
+  letter-spacing: -0.3px;
+}
+.header-subtitle {
+  font-size: 12px;
+  color: var(--text-secondary);
+  margin-top: 3px;
+}
+.status-dot {
+  display: inline-block;
+  width: 7px; height: 7px;
+  background: #4ade80;
+  border-radius: 50%;
+  margin-right: 6px;
+  animation: pulse 2s infinite;
+}
+@keyframes pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.4; }
+}
+
+──────────────────────────────────────────
+MESSAGES AREA
+──────────────────────────────────────────
+.messages {
+  flex: 1;
+  overflow-y: auto;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  scroll-behavior: smooth;
+}
+.messages::-webkit-scrollbar { width: 4px; }
+.messages::-webkit-scrollbar-track { background: transparent; }
+.messages::-webkit-scrollbar-thumb { background: var(--scrollbar-thumb); border-radius: 4px; }
+
+──────────────────────────────────────────
+MESSAGE BUBBLES
+──────────────────────────────────────────
+.message-row {
+  display: flex;
+  flex-direction: column;
+  max-width: 78%;
+  animation: fadeUp 0.25s ease;
+}
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(10px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+.message-row.user { align-self: flex-end; align-items: flex-end; }
+.message-row.assistant { align-self: flex-start; align-items: flex-start; }
+
+.bubble {
+  padding: 13px 17px;
+  border-radius: 18px;
+  font-size: 14px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+.message-row.user .bubble {
+  background: var(--user-bubble-grad);
+  border-radius: 18px 18px 4px 18px;
+  color: white;
+  box-shadow: 0 4px 20px rgba(124,58,237,0.35);
+}
+.message-row.assistant .bubble {
+  background: var(--assistant-bg);
+  border: 1px solid var(--border-bright);
+  border-radius: 18px 18px 18px 4px;
+  color: var(--text-primary);
+  box-shadow: 0 4px 20px rgba(0,0,0,0.2);
+}
+.bubble.error { border-color: rgba(248,113,113,0.4); color: var(--error); }
+
+.timestamp {
+  font-size: 10px;
+  color: var(--text-dim);
+  margin-top: 4px;
+  padding: 0 4px;
+}
+
+──────────────────────────────────────────
+TYPING INDICATOR
+──────────────────────────────────────────
+.typing-indicator {
+  display: none;
+  align-self: flex-start;
+  background: var(--assistant-bg);
+  border: 1px solid var(--border-bright);
+  border-radius: 18px 18px 18px 4px;
+  padding: 14px 18px;
+  gap: 5px;
+  align-items: center;
+}
+.typing-indicator.visible { display: flex; }
+.typing-indicator span {
+  width: 7px; height: 7px;
+  background: var(--purple-light);
+  border-radius: 50%;
+  animation: bounce 1.2s infinite;
+}
+.typing-indicator span:nth-child(2) { animation-delay: 0.2s; }
+.typing-indicator span:nth-child(3) { animation-delay: 0.4s; }
+@keyframes bounce {
+  0%, 80%, 100% { transform: translateY(0); opacity: 0.5; }
+  40% { transform: translateY(-8px); opacity: 1; }
+}
+
+──────────────────────────────────────────
+QUICK ACTION BUTTONS
+──────────────────────────────────────────
+.quick-actions {
+  padding: 10px 28px 0;
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+.quick-btn {
+  background: rgba(109,40,217,0.2);
+  border: 1px solid rgba(167,139,250,0.3);
+  border-radius: 20px;
+  color: var(--purple-light);
+  font-size: 12px;
+  font-family: 'Inter', sans-serif;
+  padding: 7px 14px;
+  cursor: pointer;
+  transition: all 0.2s;
+  white-space: nowrap;
+}
+.quick-btn:hover {
+  background: rgba(109,40,217,0.45);
+  border-color: var(--purple-light);
+  transform: translateY(-1px);
+}
+
+──────────────────────────────────────────
+INPUT AREA
+──────────────────────────────────────────
+.input-area {
+  padding: 14px 28px 20px;
+  border-top: 1px solid var(--border);
+  display: flex;
+  gap: 10px;
+  align-items: flex-end;
+  flex-shrink: 0;
+  background: rgba(0,0,0,0.1);
+}
+#userInput {
+  flex: 1;
+  background: var(--input-bg);
+  border: 1px solid var(--border-bright);
+  border-radius: 14px;
+  color: var(--text-primary);
+  font-family: 'Inter', sans-serif;
+  font-size: 14px;
+  padding: 13px 16px;
+  resize: none;
+  outline: none;
+  min-height: 48px;
+  max-height: 130px;
+  overflow-y: auto;
+  transition: border-color 0.2s;
+  line-height: 1.5;
+}
+#userInput::placeholder { color: var(--text-secondary); }
+#userInput:focus { border-color: var(--purple-light); }
+
+#sendBtn {
+  background: linear-gradient(135deg, var(--purple-1), var(--purple-3));
+  border: none;
+  border-radius: 12px;
+  color: white;
+  font-family: 'Inter', sans-serif;
+  font-size: 14px;
+  font-weight: 600;
+  padding: 13px 22px;
+  cursor: pointer;
+  transition: all 0.2s;
+  flex-shrink: 0;
+  height: 48px;
+}
+#sendBtn:hover:not(:disabled) { opacity: 0.88; transform: translateY(-1px); }
+#sendBtn:disabled { opacity: 0.45; cursor: not-allowed; transform: none; }
+
+──────────────────────────────────────────
+RESPONSIVE
+──────────────────────────────────────────
+@media (max-width: 600px) {
+  .app-wrapper { margin: 0; border-radius: 0; height: 100vh; }
+  .messages { padding: 16px; }
+  .message-row { max-width: 90%; }
+  .quick-actions { padding: 8px 16px 0; }
+  .input-area { padding: 10px 16px 14px; }
+}
+
+──────────────────────────────────────────
+HTML STRUCTURE
+──────────────────────────────────────────
+
+<div class="app-wrapper">
+
+  <div class="header">
+    <div class="header-title">✨ Publer AI Assistant</div>
+    <div class="header-subtitle">
+      <span class="status-dot"></span>Your AI-powered social media manager
+    </div>
+  </div>
+
+  <div class="messages" id="messages">
+    <!-- messages injected by JS -->
+    <div class="typing-indicator" id="typingIndicator">
+      <span></span><span></span><span></span>
+    </div>
+  </div>
+
+  <div class="quick-actions">
+    <button class="quick-btn" onclick="quickAction('Show me all my connected social media accounts')">📊 My Accounts</button>
+    <button class="quick-btn" onclick="quickAction('List all my scheduled posts')">📅 Scheduled Posts</button>
+    <button class="quick-btn" onclick="quickAction('Show my published posts')">📰 Published Posts</button>
+    <button class="quick-btn" onclick="quickAction('Who am I logged in as and what workspace am I in?')">👤 My Profile</button>
+    <button class="quick-btn" onclick="quickAction('Schedule a post saying \'Hello from Publer AI!\' for tomorrow at 10 AM')">✍️ Schedule Post</button>
+  </div>
+
+  <div class="input-area">
+    <textarea id="userInput" rows="1" placeholder="Ask me to schedule a post, check analytics, list accounts..."></textarea>
+    <button id="sendBtn" onclick="sendMessage()">Send ↑</button>
+  </div>
+
+</div>
+
+──────────────────────────────────────────
+JAVASCRIPT
+──────────────────────────────────────────
+
+State:
+  let conversationHistory = []
+  let isLoading = false
+
+On DOMContentLoaded:
+  Show welcome message as first assistant bubble (do NOT add to conversationHistory):
+  "Hi! 👋 I'm your Publer AI Assistant.
+
+I can help you with:
+• 📊 View your connected social accounts and follower counts
+• 📅 Schedule posts to any of your accounts
+• 📰 Browse your published or scheduled posts
+• 📈 Check detailed analytics for any post
+• 👤 View your profile and workspace info
+
+What would you like to do today?"
+
+  Focus the textarea.
+
+function addMessage(role, content, isError = false):
+  Create .message-row div with class role
+  Create .bubble div — add class 'error' if isError
+  Set bubble textContent = content (so it respects newlines via white-space:pre-wrap)
+  Create .timestamp div with current time formatted as "h:mm AM/PM"
+  Append bubble and timestamp to row
+  Insert row BEFORE the typingIndicator element (so typing indicator stays at bottom)
+  scrollToBottom()
+
+function scrollToBottom():
+  messagesEl.scrollTop = messagesEl.scrollHeight
+
+function showTyping():
+  typingIndicator.classList.add('visible')
+  scrollToBottom()
+
+function hideTyping():
+  typingIndicator.classList.remove('visible')
+
+function setLoading(state):
+  isLoading = state
+  sendBtn.disabled = state
+  userInput.disabled = state
+  sendBtn.textContent = state ? '...' : 'Send ↑'
+
+function quickAction(text):
+  userInput.value = text
+  userInput.focus()
+  autoResize()
+
+async function sendMessage():
+  if (isLoading) return
+  const text = userInput.value.trim()
+  if (!text) return
+
+  addMessage('user', text)
+  conversationHistory.push({ role: 'user', content: text })
+  userInput.value = ''
+  autoResize()
+  setLoading(true)
+  showTyping()
+
+  try {
+    const response = await fetch('/api/chat', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ messages: conversationHistory })
+    })
+    const data = await response.json()
+    hideTyping()
+
+    if (data.error) {
+      addMessage('assistant', '❌ Error: ' + data.error, true)
+    } else {
+      addMessage('assistant', data.reply)
+      conversationHistory.push({ role: 'assistant', content: data.reply })
+    }
+  } catch (err) {
+    hideTyping()
+    addMessage('assistant', '❌ Network error. Is the server running?', true)
+  } finally {
+    setLoading(false)
+    userInput.focus()
+  }
+
+Textarea auto-resize:
+function autoResize():
+  userInput.style.height = 'auto'
+  userInput.style.height = Math.min(userInput.scrollHeight, 130) + 'px'
+
+userInput.addEventListener('input', autoResize)
+
+userInput.addEventListener('keydown', (e) => {
+  if (e.key === 'Enter' && !e.shiftKey) {
+    e.preventDefault()
+    sendMessage()
+  }
+})
+
+════════════════════════════════════════════════════════════════
+PART 7 — PACKAGE.JSON
+════════════════════════════════════════════════════════════════
+
+{
+  "name": "publer-ai-assistant",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "express": "^4.18.2",
+    "axios": "^1.6.0",
+    "openai": "^4.47.0",
+    "dotenv": "^16.3.1",
+    "cors": "^2.8.5"
+  }
+}
+
+════════════════════════════════════════════════════════════════
+PART 8 — FILES TO CREATE
+════════════════════════════════════════════════════════════════
+
+Create exactly these 4 files, all complete, no truncation:
+
+1. package.json       — as above
+2. .env               — as above  
+3. server.js          — complete Express + OpenAI agentic loop + all routes
+4. public/index.html  — complete single-file UI
+
+════════════════════════════════════════════════════════════════
+PART 9 — FINAL CHECKLIST BEFORE FINISHING
+════════════════════════════════════════════════════════════════
+
+Before you output anything, verify internally:
+
+[ ] All 5 OpenAI function definitions are in the tools array in server.js
+[ ] The agentic while loop handles both 'stop' and 'tool_calls' finish reasons
+[ ] Every Publer call uses the publerAPI axios instance with correct headers
+[ ] schedule_post only adds scheduled_at to body if it was provided
+[ ] The welcome message appears on page load without being in conversationHistory
+[ ] Typing indicator appears before fetch and disappears after response
+[ ] Messages are inserted before the typing indicator element (not appended after)
+[ ] Auto-resize textarea works
+[ ] Enter sends, Shift+Enter adds new line
+[ ] Error responses show in red bubble
+[ ] Console logs exist for every tool call and every Publer API call
+
+After generating all files, output exactly this:
+
+---
+SETUP:
+1. npm install
+2. node server.js
+3. Open: http://localhost:3000
+4. Test: type "What accounts do I have?" and press Enter
+---
+
+Generate all 4 files now. Complete code only.
+```

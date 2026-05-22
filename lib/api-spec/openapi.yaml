@@ -10,6 +10,10 @@ servers:
 tags:
   - name: health
     description: Health operations
+  - name: chat
+    description: AI chat operations
+  - name: publer
+    description: Publer social media operations
 paths:
   /healthz:
     get:
@@ -24,6 +28,54 @@ paths:
             application/json:
               schema:
                 $ref: "#/components/schemas/HealthStatus"
+
+  /chat:
+    post:
+      operationId: sendChatMessage
+      tags: [chat]
+      summary: Send a chat message to the AI assistant
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "#/components/schemas/ChatInput"
+      responses:
+        "200":
+          description: AI reply
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ChatReply"
+
+  /me:
+    get:
+      operationId: getMe
+      tags: [publer]
+      summary: Get current Publer user info
+      responses:
+        "200":
+          description: User profile
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/PublerUser"
+
+  /accounts:
+    get:
+      operationId: getAccounts
+      tags: [publer]
+      summary: Get connected social media accounts
+      responses:
+        "200":
+          description: List of accounts
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "#/components/schemas/SocialAccount"
+
 components:
   schemas:
     HealthStatus:
@@ -34,3 +86,72 @@ components:
       required:
         - status
 
+    ChatMessage:
+      type: object
+      properties:
+        role:
+          type: string
+          enum: [user, assistant, system]
+        content:
+          type: string
+      required:
+        - role
+        - content
+
+    ChatInput:
+      type: object
+      properties:
+        messages:
+          type: array
+          items:
+            $ref: "#/components/schemas/ChatMessage"
+      required:
+        - messages
+
+    ChatReply:
+      type: object
+      properties:
+        reply:
+          type: string
+      required:
+        - reply
+
+    PublerUser:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        email:
+          type: string
+        plan:
+          type: string
+        avatar:
+          type: ["string", "null"]
+      required:
+        - id
+        - name
+        - email
+
+    SocialAccount:
+      type: object
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        type:
+          type: string
+        username:
+          type: ["string", "null"]
+        avatar:
+          type: ["string", "null"]
+        followers_count:
+          type: ["integer", "null"]
+        following_count:
+          type: ["integer", "null"]
+      required:
+        - id
+        - name
+        - type
