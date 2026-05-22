@@ -144,12 +144,17 @@ async function executeTool(
   logger.info({ tool: name, args }, "[TOOL CALL]");
   try {
     if (name === "get_user_info") {
-      const [me, workspaces] = await Promise.all([
-        publerAPI.get("/me"),
-        publerAPI.get("/workspaces"),
-      ]);
-      logger.info("[PUBLER API] GET /me + GET /workspaces");
-      return { user: me.data, workspaces: workspaces.data };
+      logger.info("[PUBLER API] GET /workspaces");
+      const workspaces = await publerAPI.get("/workspaces");
+      const workspacesData = workspaces.data as Array<{
+        id: string;
+        name: string;
+        owner?: { id?: string; name?: string; email?: string; plan?: string; picture?: string };
+      }>;
+      // Extract owner info from the first workspace as the "user" profile
+      const firstWorkspace = workspacesData[0];
+      const user = firstWorkspace?.owner ?? null;
+      return { user, workspaces: workspacesData };
     }
     if (name === "get_social_accounts") {
       logger.info("[PUBLER API] GET /accounts");
